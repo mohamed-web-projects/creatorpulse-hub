@@ -7,7 +7,7 @@ function startLocalServer(handler) {
   const server = http.createServer(handler);
 
   server.listen(PORT, () => {
-    console.log(`\n  Hamad TikTok running → http://localhost:${PORT}`);
+    console.log(`\n  CreatorPulse Hub running → http://localhost:${PORT}`);
     console.log('  TikTok OAuth: ' + (process.env.TIKTOK_CLIENT_KEY && process.env.TIKTOK_CLIENT_SECRET ? 'CONFIGURED ✓' : 'NOT configured'));
     console.log('');
   });

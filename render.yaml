@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: hamad-tiktok
+    name: creatorpulse-hub
     runtime: node
     plan: free
     region: frankfurt

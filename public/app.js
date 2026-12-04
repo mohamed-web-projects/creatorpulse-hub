@@ -1,4 +1,4 @@
-/* Hamad TikTok — shared client script (home page + global chrome) */
+/* CreatorPulse Hub — shared client script (home page + global chrome) */
 (function () {
   'use strict';
 
@@ -149,7 +149,7 @@
           chip.removeAttribute('rel');
         }
       }
-      document.dispatchEvent(new CustomEvent('hamad:authchange', { detail: { status: s, user: user } }));
+      document.dispatchEvent(new CustomEvent('creatorpulse:authchange', { detail: { status: s, user: user } }));
     }
 
     fetch('/api/tiktok/status', { cache: 'no-store' })

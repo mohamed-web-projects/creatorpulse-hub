@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Hamad TikTok — single-process Node server (zero dependencies).
+ * CreatorPulse Hub — single-process Node server (zero dependencies).
  *
  * Responsibilities
  *  - Serve the static-ish pages (index / upload / faq / privacy / terms)
@@ -51,7 +51,7 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const VIEWS_DIR = path.join(ROOT, 'views');
 
 const PORT = Number(process.env.PORT || 8899);
-const SITE_NAME = 'Hamad TikTok';
+const SITE_NAME = 'CreatorPulse Hub';
 
 const SESSION_SECRET = (process.env.SESSION_SECRET || '').trim() ||
   'dev-only-secret-' + crypto.randomBytes(16).toString('hex');

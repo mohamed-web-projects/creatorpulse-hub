@@ -19,7 +19,7 @@
 |---|---|
 | `TIKTOK_CLIENT_KEY` | من لوحة تيك توك |
 | `TIKTOK_CLIENT_SECRET` | من لوحة تيك توك |
-| `TIKTOK_REDIRECT_URI` | `https://<project>.vercel.app/auth/tiktok/callback` |
+| `TIKTOK_REDIRECT_URI` | `https://creatorpulse-hub.vercel.app/auth/tiktok/callback` |
 | `SESSION_SECRET` | سلسلة عشوائية طويلة وثابتة (مثال: `openssl rand -hex 32`) |
 | `TIKTOK_SCOPES` | `user.info.basic,user.info.profile,user.info.stats,video.publish` |
 

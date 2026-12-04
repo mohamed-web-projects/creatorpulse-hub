@@ -1,4 +1,4 @@
-/* Hamad TikTok — upload workspace logic */
+/* CreatorPulse Hub — upload workspace logic */
 (function () {
   'use strict';
 
@@ -113,7 +113,7 @@
   }
 
   // Keep the workspace in sync when the shared navbar signs the user in/out.
-  document.addEventListener('hamad:authchange', function (e) {
+  document.addEventListener('creatorpulse:authchange', function (e) {
     state.status = e.detail && e.detail.status;
     renderAccount();
   });

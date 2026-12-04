@@ -1,4 +1,4 @@
-# Hamad TikTok
+# CreatorPulse Hub
 
 > للنشر على **Vercel**: اتبع [VERCEL.md](VERCEL.md). الباقي من الملف بيشرح النشر على Render.
 
@@ -11,7 +11,7 @@
 ## التشغيل محليًا
 
 ```bash
-cd hamad-tiktok
+cd creatorpulse-hub
 cp .env.example .env      # اختياري: املأ TIKTOK_CLIENT_KEY و TIKTOK_CLIENT_SECRET
 npm start                 # أو npm run dev — بيقرأ .env تلقائيًا
 ```
@@ -61,9 +61,9 @@ npm start
 ```bash
 git init
 git add .
-git commit -m "Hamad TikTok"
+git commit -m "CreatorPulse Hub"
 git branch -M main
-git remote add origin https://github.com/<user>/hamad-tiktok.git
+git remote add origin https://github.com/<user>/creatorpulse-hub.git
 git push -u origin main
 ```
 
@@ -96,7 +96,7 @@ SESSION_SECRET        = (سلسلة عشوائية طويلة)
 
 ## إعداد تطبيق تيك توك
 
-1. [developers.tiktok.com](https://developers.tiktok.com) → **Manage apps → Connect an app** → **Web** → الاسم `Hamad TikTok`.
+1. [developers.tiktok.com](https://developers.tiktok.com) → **Manage apps → Connect an app** → **Web** → الاسم `CreatorPulse Hub`.
 2. **Add product → Login Kit** → حط **Redirect URI** بالحرف من `/setup.html`.
 3. **Scopes:** `user.info.basic` · `user.info.profile` · `user.info.stats` · `video.publish`.
 4. **Sandbox → Add testers** → ضيف حسابك للتجربة.
@@ -115,7 +115,7 @@ SESSION_SECRET        = (سلسلة عشوائية طويلة)
 ## بنية المشروع
 
 ```
-hamad-tiktok/
+creatorpulse-hub/
 ├── local-server.js    # نقطة التشغيل المحلية / Render
 ├── core/app.js        # السيرفر + OAuth + الجلسات + الـ API (بدون اعتماديات)
 ├── api/index.js       # نقطة دخول Vercel (Serverless Function)
@@ -182,5 +182,4 @@ Authorization: Bearer <user access_token>
 - التوكنات في الجلسة على السيرفر، والكوكي `HttpOnly` + `SameSite=Lax` + `Secure` على HTTPS.
 - `data/` و`.env` مستثنين في `.gitignore`.
 - مفيش أي تخزين لملفات الفيديو.
-#   h a m a d _ t i k t o k  
- 
+# CreatorPulse Hub
