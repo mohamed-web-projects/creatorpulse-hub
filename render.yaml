@@ -13,10 +13,20 @@ services:
         sync: false
       - key: TIKTOK_CLIENT_SECRET
         sync: false
+      # Must be https://<service>.onrender.com/auth/tiktok/callback and must
+      # also be added to the app's redirect URIs in the TikTok developer portal.
       - key: TIKTOK_REDIRECT_URI
         sync: false
+      # Public URL of this service, e.g. https://creatorpulse-hub.onrender.com
+      - key: SITE_URL
+        sync: false
+      # Exactly the scopes the app is registered with (Login Kit + Direct Post).
       - key: TIKTOK_SCOPES
-        value: user.info.basic,user.info.profile,user.info.stats,video.publish
+        value: user.info.basic,user.info.profile,video.publish
+      # Server-side relay: the browser sends each chunk to this service, which
+      # forwards it to TikTok. No CORS dependency, no 4.5 MB body cap.
+      - key: PUBLISH_UPLOAD_MODE
+        value: server
       - key: SESSION_SECRET
         generateValue: true
       - key: NODE_VERSION

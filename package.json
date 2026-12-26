@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node -r ./core/load-env.js local-server.js",
-    "dev": "node -r ./core/load-env.js local-server.js"
+    "dev": "node -r ./core/load-env.js local-server.js",
+    "test": "node test/direct-post.js"
   },
   "keywords": [
     "tiktok",

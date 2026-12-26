@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Azeret+Mono:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css?v=17">
+<link rel="stylesheet" href="/styles.css?v=18">
 </head>
 <body>
 <canvas id="bg-canvas" aria-hidden="true"></canvas>
@@ -150,10 +150,22 @@
             <h2>التفاصيل والغلاف</h2>
             <p class="hint">اللي بتكتبه هنا هو اللي هيظهر في المنشور — شوف المعاينة على الجنب.</p>
 
+            <div id="detailsAlert"></div>
+
+            <div class="creator-card" id="creatorCard" hidden>
+              <div class="avatar" id="creatorAvatar">?</div>
+              <div class="creator-meta">
+                <div class="creator-nick" id="creatorNickname">—</div>
+                <div class="creator-handle" id="creatorHandle" dir="ltr">—</div>
+              </div>
+              <span class="badge badge-ok">هيترفع على الحساب ده</span>
+            </div>
+
             <div class="field">
-              <label for="caption">الوصف</label>
-              <textarea class="textarea" id="caption" maxlength="2200" placeholder="اكتب وصف الفيديو، والهاشتاجات…"></textarea>
+              <label for="caption">الوصف — عنوان المنشور والهاشتاجات</label>
+              <textarea class="textarea" id="caption" maxlength="2200" placeholder="عنوان المنشور، والهاشتاجات…"></textarea>
               <div class="counter" id="captionCount">0 / 2200</div>
+              <div class="field-note">النص ده هو اللي بيتحول لعنوان المنشور (caption) على تيك توك، وتقدر تعدّله براحتك قبل النشر.</div>
             </div>
 
             <div class="field">
@@ -168,20 +180,37 @@
             </div>
 
             <div class="field">
-              <label>من يشوف الفيديو</label>
-              <div class="chips" id="visibility">
-                <button class="chip active" type="button" data-v="public">الجميع</button>
-                <button class="chip" type="button" data-v="friends">الأصدقاء</button>
-                <button class="chip" type="button" data-v="private">خاص</button>
-              </div>
+              <label for="privacySelect">من يشوف الفيديو</label>
+              <select class="select" id="privacySelect">
+                <option value="">اختار مستوى الخصوصية…</option>
+              </select>
+              <div class="field-note" id="privacyNote">القايمة دي جاية من تيك توك لحسابك — مفيش اختيار افتراضي.</div>
             </div>
 
             <div class="field">
               <label>التفاعل</label>
-              <div class="chips" id="interaction">
-                <button class="chip active" type="button" data-i="comment">تعليقات</button>
-                <button class="chip active" type="button" data-i="duet">دويتو</button>
-                <button class="chip active" type="button" data-i="stitch">ستيتش</button>
+              <div class="switch-list" id="interactionList"></div>
+              <div class="field-note">التعليقات والدويتو والستيتش كلهم مقفولين افتراضيًا — فعّل اللي انت عايزه.</div>
+            </div>
+
+            <div class="field">
+              <label>الإفصاح عن محتوى تجاري</label>
+              <label class="switch-row">
+                <input type="checkbox" id="disclosureToggle">
+                <span class="switch" aria-hidden="true"></span>
+                <span class="switch-text">المحتوى ده بيعمل دعاية لمنتج أو خدمة<small>مقفول افتراضيًا — فعّله بس لو المحتوى إعلاني</small></span>
+              </label>
+
+              <div class="disclosure-panel" id="disclosurePanel" hidden>
+                <label class="check-row" id="brandOrganicRow">
+                  <input type="checkbox" id="brandOrganic">
+                  <span><strong>علامتك التجارية</strong> — بتعلن عن نفسك أو مشروعك، وهيظهر عليه «محتوى ترويجي».</span>
+                </label>
+                <label class="check-row" id="brandContentRow">
+                  <input type="checkbox" id="brandContent">
+                  <span><strong>محتوى مدفوع</strong> — بتعلن لصالح براند أو طرف تاني، وهيظهر عليه «شراكة مدفوعة».</span>
+                </label>
+                <div class="field-note" id="disclosureNote"></div>
               </div>
             </div>
 
@@ -200,6 +229,19 @@
 
             <div class="review-list" id="reviewList"></div>
 
+            <div class="declaration" id="declarationBox">
+              <label class="check-row" id="declarationRow">
+                <input type="checkbox" id="declarationCheck">
+                <span>
+                  <span class="declaration-en" id="declarationText" dir="ltr">By posting, you agree to TikTok's Music Usage Confirmation</span>
+                  <span class="field-note">لازم توافق على الإقرار ده قبل النشر.</span>
+                </span>
+              </label>
+            </div>
+
+            <div class="publish-hint" id="publishHint"></div>
+            <div id="publishError" hidden></div>
+
             <div id="publishProgress" class="publish-progress">
               <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--dim);margin-bottom:8px">
                 <span id="phaseLabel">جاري التحضير…</span>
@@ -207,11 +249,15 @@
               </div>
               <div class="bar"><i id="barFill"></i></div>
               <ul class="phase-list" id="phaseList">
-                <li data-p="0"><span class="pdot"></span> تحضير الملف</li>
-                <li data-p="1"><span class="pdot"></span> رفع الأجزاء</li>
+                <li data-p="0"><span class="pdot"></span> تحضير المنشور على تيك توك</li>
+                <li data-p="1"><span class="pdot"></span> رفع الفيديو</li>
                 <li data-p="2"><span class="pdot"></span> معالجة على تيك توك</li>
-                <li data-p="3"><span class="pdot"></span> نشر المنشور</li>
+                <li data-p="3"><span class="pdot"></span> المنشور ظهر على حسابك</li>
               </ul>
+              <div class="alert alert-info processing-notice" id="processingNotice" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v.01M12 11v5"/></svg>
+                <div>تيك توك بيعالج الفيديو — ممكن ياخد شوية دقايق لحد ما يظهر على بروفايلك. سيب الصفحة مفتوحة لحد ما الحالة تخلص.</div>
+              </div>
             </div>
 
             <div class="success-box" id="successBox">
@@ -220,6 +266,7 @@
               </div>
               <h3>تم النشر بنجاح</h3>
               <p id="successText">المنشور اتبعت لحسابك. راجع تيك توك بعد شوية — المعالجة بتاخد وقت.</p>
+              <div class="publish-id" id="publishIdLabel" dir="ltr"></div>
               <button class="btn btn-ghost" id="restartBtn" type="button">ابدأ من جديد</button>
             </div>
 
@@ -294,7 +341,7 @@
   </footer>
 </div>
 
-<script src="/app.js?v=17"></script>
-<script src="/upload.js?v=17"></script>
+<script src="/app.js?v=18"></script>
+<script src="/upload.js?v=18"></script>
 </body>
 </html>

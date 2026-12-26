@@ -21,7 +21,8 @@
 | `TIKTOK_CLIENT_SECRET` | من لوحة تيك توك |
 | `TIKTOK_REDIRECT_URI` | `https://creatorpulse-hub.vercel.app/auth/tiktok/callback` |
 | `SESSION_SECRET` | سلسلة عشوائية طويلة وثابتة (مثال: `openssl rand -hex 32`) |
-| `TIKTOK_SCOPES` | `user.info.basic,user.info.profile,user.info.stats,video.publish` |
+| `TIKTOK_SCOPES` | `user.info.basic,user.info.profile,video.publish` |
+| `PUBLISH_UPLOAD_MODE` | `auto` (على Vercel بيبقى `browser` — شرح تحت) |
 
 4. اضغط **Deploy**. مفيش Build Command ولا Start Command مطلوبين (Vercel يكتشف
    الـ function تلقائياً).
@@ -42,6 +43,18 @@ vercel --prod     # إنتاج
 
 - `/healthz` لازم يرجّع `{"ok":true,...}`.
 - لو حصل `state_mismatch`، أكّد إن `SESSION_SECRET` متحطّ في متغيرات البيئة.
+- `/api/debug` مقفول افتراضيًا. لو محتاجه، حط `ENABLE_DEBUG_ROUTES=1` وبعد ما تخلص شيله.
+
+## رفع الفيديو على Vercel
+
+Vercel بيحدد حجم جسم الطلب في الـ Serverless Function بـ **4.5 ميجا**، وتيك توك أصغر جزء
+بيقبله في الرفع **5 ميجا**. عشان كده على Vercel السيرفر مش بيستلم الفيديو:
+المتصفح بيبعت الأجزاء على طول لرابط الرفع المؤقت اللي تيك توك رجّعه
+(`PUBLISH_UPLOAD_MODE=auto` بيختار `browser` تلقائيًا هناك).
+
+الرفع المباشر من المتصفح بيتطلب إن تيك توك يسمح بـ CORS preflight على `open-upload.tiktokapis.com`.
+لو المتصفح منع الطلب، الحل الأضمن هو نشر نفس المشروع على Render (شوف `render.yaml`)
+وخلي `PUBLISH_UPLOAD_MODE=server` — ساعتها الأجزاء بتعدّي من السيرفر لتيك توك من غير أي قيود حجم.
 
 ## لو الصفحات الفرعية بترجع 404
 الإعداد النهائي بيستخدم `builds` + `routes` (بدل الوضع الافتراضي "root entrypoint")
@@ -57,9 +70,9 @@ vercel --prod     # إنتاج
 وبيرمي `/upload.html` و`/api/*` بـ 404. كمان الـ `rewrites` العادية بـ `check: true`
 بتتجاهل أي مسار (dest) مش موجود في مجلد `static/`، و`views/` مش هناك.
 
-ولو لسه فيه 404، افتح `/api/debug` — هيرجّع `root` و`viewsDir` و`publicDir`
+ولو لسه فيه 404، شغّل `/api/debug` بـ `ENABLE_DEBUG_ROUTES=1` — هيرجّع `root` و`viewsDir` و`publicDir`
 وحالة `viewsFound` / `publicFound`. على الإنتاج المفروض يطلع:
-`"root":"/var/task", "viewsFound":true, "publicFound":true`.
+`"root":"/var/task", "viewsFound":true, "publicFound":true`. وشيل المتغير بعد ما تخلص.
 
 كمان `core/app.js` بيعمل فحص تلقائي للمسارات: بيجرّب `process.cwd()` و
 `path.resolve(__dirname, '..')` و`__dirname` ويختار أول واحد فيه `views/` و`public/`.

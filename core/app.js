@@ -6,11 +6,18 @@
  * Responsibilities
  *  - Serve the static-ish pages (index / upload / faq / privacy / terms)
  *  - Real TikTok Login Kit OAuth 2.0 flow (PKCE + state + signed session cookie)
- *  - Expose /api/tiktok/status, /api/tiktok/disconnect, /api/config
+ *  - Real TikTok Content Posting API (Direct Post) flow:
+ *      creator info -> video init -> chunked file upload -> status polling
+ *  - Expose /api/tiktok/status, /api/tiktok/creator-info, /api/tiktok/publish*,
+ *    /api/tiktok/disconnect, /api/config
  *  - /healthz for hosting platforms
  *
  * If TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET are missing, OAuth start returns
  * a clear error to the upload page. Nothing pretends to be a real connection.
+ *
+ * The client secret and the user's tokens never leave this process: the browser
+ * only ever sees the creator's public info, a publish_id, and (when it uploads
+ * directly to TikTok) the one-time upload_url that TikTok itself issued.
  */
 
 const fs = require('fs');
@@ -68,17 +75,34 @@ const CFG = {
   clientSecret: (process.env.TIKTOK_CLIENT_SECRET || '').trim(),
   redirectUri: (process.env.TIKTOK_REDIRECT_URI || '').trim(),
   sessionSecret: SESSION_SECRET,
+  // Only the scopes this site actually uses: profile basics, username/profile
+  // link, and Direct Post. video.upload (drafts), video.manage (edit/delete)
+  // and user.info.stats are deliberately not requested — an unused scope is a
+  // review liability, and the audit reviews what the app asks for.
   scopes: (process.env.TIKTOK_SCOPES ||
-    'user.info.basic,user.info.profile,user.info.stats,video.publish')
+    'user.info.basic,user.info.profile,video.publish')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  // server | browser | auto — see uploadTransport(). Server relay is the
+  // default: it works anywhere Node owns the socket (Render, Docker, a VPS)
+  // and never depends on TikTok's upload host allowing browser CORS.
+  uploadMode: (process.env.PUBLISH_UPLOAD_MODE || 'server').trim().toLowerCase(),
 };
+
+// TIKTOK_API_BASE exists for local end-to-end testing against a stub server.
+// It is never set on the deployment; production always talks to TikTok.
+const API_BASE = (process.env.TIKTOK_API_BASE || 'https://open.tiktokapis.com')
+  .trim()
+  .replace(/\/+$/, '');
 
 const TIKTOK = {
   authorize: 'https://www.tiktok.com/v2/auth/authorize/',
-  token: 'https://open.tiktokapis.com/v2/oauth/token/',
-  userInfo: 'https://open.tiktokapis.com/v2/user/info/',
+  token: `${API_BASE}/v2/oauth/token/`,
+  userInfo: `${API_BASE}/v2/user/info/`,
+  creatorInfo: `${API_BASE}/v2/post/publish/creator_info/query/`,
+  videoInit: `${API_BASE}/v2/post/publish/video/init/`,
+  statusFetch: `${API_BASE}/v2/post/publish/status/fetch/`,
 };
 
 const isConfigured = () => Boolean(CFG.clientKey && CFG.clientSecret);
@@ -215,6 +239,17 @@ function sendJSON(res, status, data) {
   });
 }
 
+/**
+ * One error shape for every API route, so the browser can map TikTok's own
+ * error code to a sentence the creator understands.
+ */
+function sendApiError(res, err) {
+  const code = (err && err.code) || 'server_error';
+  const status = (err && err.status) || 500;
+  if (status >= 500) console.error('[api]', code, err && err.message);
+  return sendJSON(res, status, { ok: false, code, message: (err && err.message) || 'خطأ غير متوقع.' });
+}
+
 function redirect(res, location, status = 302) {
   res.writeHead(status, { Location: location, 'Cache-Control': 'no-store' });
   res.end();
@@ -331,6 +366,263 @@ async function fetchUser(accessToken) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Content Posting API (Direct Post)
+ * Flow: creator_info -> video/init -> chunked PUT to upload_url ->
+ *       status/fetch until PUBLISH_COMPLETE or FAILED.
+ *
+ * Upload transport
+ *  - "server": the browser sends each chunk to this server and the server
+ *    relays it to TikTok's one-time upload_url.
+ *  - "browser": the browser PUTs each chunk straight to upload_url.
+ *  Vercel caps a function request body at 4.5 MB while TikTok requires chunks
+ *  of at least 5 MB, so a server-side relay cannot work there; Vercel defaults
+ *  to "browser". Anywhere Node owns the socket (Render, Docker, a VPS) the
+ *  server relay is used and no video byte touches TikTok from the browser.
+ * ------------------------------------------------------------------ */
+
+const MIN_CHUNK_BYTES = 5 * 1024 * 1024;
+const PREFERRED_CHUNK_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024; // TikTok's file size ceiling
+const TICKET_TTL_MS = 55 * 60 * 1000; // upload_url is valid for 1 hour
+const PRIVACY_LEVELS = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
+
+class ApiError extends Error {
+  constructor(code, message, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function uploadTransport() {
+  if (CFG.uploadMode === 'browser') return 'browser';
+  // Vercel caps a function body at 4.5 MB, below TikTok's 5 MB minimum chunk,
+  // so a multi-chunk relay cannot work there. Anywhere else the relay is used.
+  if (process.env.VERCEL && !process.env.PUBLISH_UPLOAD_MODE) return 'browser';
+  return 'server';
+}
+
+// One line at boot so a deploy log says which upload path is live.
+if (process.env.VERCEL && uploadTransport() === 'server') {
+  console.warn('[tiktok] Vercel with PUBLISH_UPLOAD_MODE=server: only videos under ~4.4 MB can be relayed here. Use Render for real posts.');
+}
+
+function readRawBody(req, limit) {
+  return new Promise((resolve) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        req.destroy();
+        resolve(null);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', () => resolve(null));
+  });
+}
+
+async function jsonBody(req, limit = 32 * 1024) {
+  const raw = await readBody(req, limit);
+  if (raw === null) throw new ApiError('body_too_large', 'الطلب أكبر من المسموح.', 413);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
+    return parsed;
+  } catch (_) {
+    throw new ApiError('invalid_json', 'صيغة الطلب غير صحيحة.', 400);
+  }
+}
+
+/**
+ * Refresh the stored user token. TikTok rotates the refresh token, so the new
+ * pair is written back into the sealed session cookie.
+ */
+async function refreshSessionUser(res, session) {
+  if (!session || !session.user || !session.user.refreshToken) return false;
+  const refreshed = await refreshToken(session.user.refreshToken);
+  session.user.accessToken = refreshed.access_token;
+  session.user.refreshToken = refreshed.refresh_token || session.user.refreshToken;
+  session.user.tokenExpiresAt = Date.now() + (refreshed.expires_in || 86400) * 1000;
+  saveSession(res, session);
+  return true;
+}
+
+async function requireSession(req, res) {
+  const session = getSession(req);
+  if (!session || !session.user || !session.user.accessToken) {
+    throw new ApiError('not_connected', 'الحساب مش مربوط. سجّل الدخول بتيك توك الأول.', 401);
+  }
+  if (session.user.tokenExpiresAt && session.user.tokenExpiresAt - Date.now() < 60 * 1000) {
+    try {
+      await refreshSessionUser(res, session);
+    } catch (err) {
+      console.warn('[tiktok] early refresh failed:', err.message);
+    }
+  }
+  return session;
+}
+
+/**
+ * One authenticated call to the TikTok API. Retries once after a token
+ * refresh when TikTok says the access token is invalid, and turns any
+ * non-ok error code into an ApiError that carries TikTok's own code.
+ */
+async function tiktokCall(req, res, url, { method = 'POST', body, retryOnAuth = true } = {}) {
+  const session = await requireSession(req, res);
+
+  const call = (token) => fetch(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  let resp = await call(session.user.accessToken);
+  let data = await resp.json().catch(() => null);
+  let code = data && data.error ? data.error.code : null;
+
+  if (retryOnAuth && (resp.status === 401 || code === 'access_token_invalid') && session.user.refreshToken) {
+    try {
+      if (await refreshSessionUser(res, session)) {
+        resp = await call(session.user.accessToken);
+        data = await resp.json().catch(() => null);
+        code = data && data.error ? data.error.code : null;
+      }
+    } catch (err) {
+      console.warn('[tiktok] refresh failed:', err.message);
+    }
+  }
+
+  if (!data) {
+    throw new ApiError('bad_response', `رد غير مفهوم من تيك توك (${resp.status}).`, 502);
+  }
+  if (code && code !== 'ok') {
+    throw new ApiError(code, data.error.message || 'tiktok error', resp.status === 200 ? 400 : resp.status);
+  }
+  if (!resp.ok) {
+    throw new ApiError('http_' + resp.status, `تيك توك رجع ${resp.status}.`, 502);
+  }
+  return data.data || {};
+}
+
+async function queryCreatorInfo(req, res) {
+  const data = await tiktokCall(req, res, TIKTOK.creatorInfo, { method: 'POST' });
+  const options = Array.isArray(data.privacy_level_options)
+    ? data.privacy_level_options.filter((v) => PRIVACY_LEVELS.includes(v))
+    : [];
+  return {
+    username: data.creator_username || null,
+    nickname: data.creator_nickname || null,
+    avatarUrl: data.creator_avatar_url || null,
+    privacyLevelOptions: options,
+    commentDisabled: Boolean(data.comment_disabled),
+    duetDisabled: Boolean(data.duet_disabled),
+    stitchDisabled: Boolean(data.stitch_disabled),
+    maxVideoPostDurationSec: Number(data.max_video_post_duration_sec) || 0,
+  };
+}
+
+/**
+ * TikTok's chunk rules: 5 MB minimum, 64 MB maximum, the file goes in
+ * `total_chunk_count` pieces of `chunk_size`, and a trailing piece smaller
+ * than 5 MB is folded into the previous chunk. A file under 5 MB is one chunk.
+ */
+function planChunks(size) {
+  if (size <= MIN_CHUNK_BYTES) return { chunkSize: size, totalChunkCount: 1 };
+  let count = Math.ceil(size / PREFERRED_CHUNK_BYTES);
+  if (size - (count - 1) * PREFERRED_CHUNK_BYTES < MIN_CHUNK_BYTES) count -= 1;
+  count = Math.max(1, count);
+  return { chunkSize: Math.ceil(size / count), totalChunkCount: count };
+}
+
+function chunkRange(index, chunkSize, total) {
+  const first = index * chunkSize;
+  const last = Math.min(first + chunkSize - 1, total - 1);
+  return { first, last };
+}
+
+/**
+ * Validate the browser's choices against TikTok's rules and the live creator
+ * info, then build the video/init body. The client is not trusted: the privacy
+ * level must come from privacy_level_options, a disabled interaction stays
+ * disabled, and branded content can never be private.
+ */
+function buildPostPlan(payload, creator) {
+  const title = typeof payload.title === 'string' ? payload.title : '';
+  if (title.length > 2200) {
+    throw new ApiError('title_too_long', 'الوصف أطول من 2200 حرف.', 400);
+  }
+
+  const privacyLevel = String(payload.privacyLevel || '');
+  if (!PRIVACY_LEVELS.includes(privacyLevel)) {
+    throw new ApiError('privacy_required', 'اختار مستوى الخصوصية الأول.', 400);
+  }
+  if (creator.privacyLevelOptions.length && !creator.privacyLevelOptions.includes(privacyLevel)) {
+    throw new ApiError('privacy_level_option_mismatch', 'مستوى الخصوصية ده مش متاح لحسابك دلوقتي.', 400);
+  }
+
+  const brandOrganic = Boolean(payload.brandOrganic);
+  const brandContent = Boolean(payload.brandContent);
+  if (brandContent && privacyLevel === 'SELF_ONLY') {
+    throw new ApiError('branded_requires_public', 'المحتوى المدفوع ما ينفعش يكون خاص.', 400);
+  }
+
+  const videoSize = Number(payload.videoSize);
+  if (!Number.isInteger(videoSize) || videoSize <= 0) {
+    throw new ApiError('invalid_video', 'حجم الفيديو غير معروف.', 400);
+  }
+  if (videoSize > MAX_VIDEO_BYTES) {
+    throw new ApiError('video_too_large', 'الفيديو أكبر من 4 جيجا.', 400);
+  }
+
+  const durationSec = Number(payload.durationSec);
+  if (creator.maxVideoPostDurationSec > 0 && Number.isFinite(durationSec) && durationSec > creator.maxVideoPostDurationSec) {
+    throw new ApiError('video_too_long',
+      `أقصى مدة تقدر تنشرها ${creator.maxVideoPostDurationSec} ثانية.`, 400);
+  }
+
+  const coverMs = Math.max(0, Math.floor(Number(payload.coverTimestampMs) || 0));
+
+  const postInfo = {
+    title,
+    privacy_level: privacyLevel,
+    disable_comment: creator.commentDisabled || Boolean(payload.disableComment),
+    disable_duet: creator.duetDisabled || Boolean(payload.disableDuet),
+    disable_stitch: creator.stitchDisabled || Boolean(payload.disableStitch),
+    brand_content_toggle: brandContent,
+    brand_organic_toggle: brandOrganic,
+    video_cover_timestamp_ms: coverMs,
+  };
+
+  const { chunkSize, totalChunkCount } = planChunks(videoSize);
+
+  return {
+    postInfo,
+    sourceInfo: { source: 'FILE_UPLOAD', video_size: videoSize, chunk_size: chunkSize, total_chunk_count: totalChunkCount },
+    chunkSize,
+    totalChunkCount,
+  };
+}
+
+function issueUploadTicket(data) {
+  return seal({ ...data, t: Date.now() }, 'upload');
+}
+
+function readUploadTicket(value) {
+  const ticket = unseal(value, 'upload');
+  if (!ticket || !ticket.u || !ticket.p) return null;
+  if (Date.now() - ticket.t > TICKET_TTL_MS) return null;
+  return ticket;
+}
+
+/* ------------------------------------------------------------------ *
  * Route handlers
  * ------------------------------------------------------------------ */
 
@@ -393,8 +685,12 @@ async function handle(req, res) {
   }
 
   /* --- API --- */
-  // Small diagnostic helper: useful to confirm where Vercel unpacked views/public.
+  // Diagnostic helper for deploy debugging. Off unless ENABLE_DEBUG_ROUTES=1,
+  // because it prints absolute server paths to anyone who asks.
   if (pathname === '/api/debug') {
+    if (process.env.ENABLE_DEBUG_ROUTES !== '1') {
+      return send(res, 404, 'Not found', { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
     return sendJSON(res, 200, {
       root: ROOT,
       cwd: process.cwd(),
@@ -423,11 +719,7 @@ async function handle(req, res) {
     const session = getSession(req);
     if (session?.user?.refreshToken && session.user.tokenExpiresAt && session.user.tokenExpiresAt - Date.now() < 5 * 60 * 1000) {
       try {
-        const refreshed = await refreshToken(session.user.refreshToken);
-        session.user.accessToken = refreshed.access_token;
-        session.user.refreshToken = refreshed.refresh_token || session.user.refreshToken;
-        session.user.tokenExpiresAt = Date.now() + (refreshed.expires_in || 86400) * 1000;
-        saveSession(res, session);
+        await refreshSessionUser(res, session);
       } catch (err) {
         console.warn('[tiktok] refresh failed:', err.message);
       }
@@ -444,6 +736,151 @@ async function handle(req, res) {
       dropSession(res);
     }
     return sendJSON(res, 200, publicStatus(req, null));
+  }
+
+  /* --- Content Posting API --- */
+
+  // The post page asks for this every time it renders: nickname, the privacy
+  // levels this creator may use, which interactions they turned off, and the
+  // longest video they can post.
+  if (pathname === '/api/tiktok/creator-info') {
+    try {
+      const creator = await queryCreatorInfo(req, res);
+      return sendJSON(res, 200, { ok: true, creator, transport: uploadTransport() });
+    } catch (err) {
+      return sendApiError(res, err);
+    }
+  }
+
+  // Initialize a Direct Post. Returns the publish_id, plus either a one-time
+  // upload ticket (server relay) or TikTok's upload_url (browser upload).
+  if (pathname === '/api/tiktok/publish' && req.method === 'POST') {
+    try {
+      const payload = await jsonBody(req);
+
+      // Fresh creator info on every publish attempt: TikTok's rules require the
+      // page to reflect current permissions, and it is the only way to know
+      // whether this creator can post right now.
+      const creator = await queryCreatorInfo(req, res);
+      const plan = buildPostPlan(payload, creator);
+
+      const init = await tiktokCall(req, res, TIKTOK.videoInit, {
+        method: 'POST',
+        body: { post_info: plan.postInfo, source_info: plan.sourceInfo },
+      });
+
+      const publishId = init.publish_id;
+      const uploadUrl = init.upload_url;
+      if (!publishId) throw new ApiError('init_failed', 'تيك توك مارجعش publish_id.', 502);
+
+      const transport = uploadTransport();
+      if (!uploadUrl) throw new ApiError('init_failed', 'تيك توك مارجعش رابط رفع.', 502);
+
+      const body = {
+        ok: true,
+        publishId,
+        transport,
+        // Also returned in server mode: it is a one-time URL for this publish,
+        // and it is the only fallback if a relayed chunk is rejected.
+        uploadUrl,
+        chunkSize: plan.chunkSize,
+        totalChunkCount: plan.totalChunkCount,
+        videoSize: plan.sourceInfo.video_size,
+      };
+
+      if (transport === 'browser') {
+        body.uploadUrl = uploadUrl;
+      } else {
+        body.ticket = issueUploadTicket({
+          p: publishId,
+          u: uploadUrl,
+          s: plan.sourceInfo.video_size,
+          c: plan.chunkSize,
+          n: plan.totalChunkCount,
+        });
+      }
+      return sendJSON(res, 200, body);
+    } catch (err) {
+      return sendApiError(res, err);
+    }
+  }
+
+  // Server relay for one chunk: the browser posts the bytes here, this process
+  // PUTs exactly that byte range to TikTok's upload_url. Used when the host can
+  // accept a chunk-sized body (Render, Docker, a VPS — not Vercel).
+  if (pathname === '/api/tiktok/publish/upload' && req.method === 'POST') {
+    try {
+      const ticket = readUploadTicket(req.headers['x-upload-ticket']);
+      if (!ticket) {
+        throw new ApiError('ticket_invalid', 'جلسة الرفع انتهت. ابدأ النشر من جديد.', 400);
+      }
+      const index = Number(req.headers['x-chunk-index']);
+      if (!Number.isInteger(index) || index < 0 || index >= ticket.n) {
+        throw new ApiError('chunk_index_invalid', 'رقم الجزء غير صحيح.', 400);
+      }
+
+      const { first, last } = chunkRange(index, ticket.c, ticket.s);
+      const expected = last - first + 1;
+      const buf = await readRawBody(req, ticket.c + 1024 * 1024);
+      if (!buf) throw new ApiError('chunk_too_large', 'الجزء أكبر من المسموح.', 413);
+      if (buf.length !== expected) {
+        throw new ApiError('chunk_size_mismatch', `الجزء ${index + 1} ناقص (${buf.length}/${expected} بايت).`, 400);
+      }
+
+      const upstream = await fetch(ticket.u, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(buf.length),
+          'Content-Range': `bytes ${first}-${last}/${ticket.s}`,
+        },
+        body: buf,
+      });
+
+      const ok = upstream.status === 206 || upstream.status === 201;
+      if (!ok) {
+        const text = await upstream.text().catch(() => '');
+        console.warn('[tiktok] chunk rejected', index, upstream.status, text.slice(0, 200));
+        throw new ApiError('chunk_rejected',
+          `تيك توك رفض الجزء ${index + 1} (${upstream.status}).`, 502);
+      }
+
+      return sendJSON(res, 200, {
+        ok: true,
+        index,
+        status: upstream.status,
+        received: upstream.headers.get('content-range') || null,
+        last: index === ticket.n - 1,
+      });
+    } catch (err) {
+      return sendApiError(res, err);
+    }
+  }
+
+  // Poll one post. The browser calls this until it sees PUBLISH_COMPLETE or
+  // FAILED; TikTok needs minutes to process a video.
+  if (pathname === '/api/tiktok/publish/status' && req.method === 'POST') {
+    try {
+      const payload = await jsonBody(req, 4096);
+      const publishId = String(payload.publishId || '');
+      if (!/^[A-Za-z0-9._~-]{1,64}$/.test(publishId)) {
+        throw new ApiError('invalid_publish_id', 'publish_id غير صحيح.', 400);
+      }
+      const data = await tiktokCall(req, res, TIKTOK.statusFetch, {
+        method: 'POST',
+        body: { publish_id: publishId },
+      });
+      const postIds = data.publicaly_available_post_id || data.publicly_available_post_id || [];
+      return sendJSON(res, 200, {
+        ok: true,
+        status: data.status || null,
+        failReason: data.fail_reason || null,
+        postIds: Array.isArray(postIds) ? postIds : [],
+        uploadedBytes: typeof data.uploaded_bytes === 'number' ? data.uploaded_bytes : null,
+      });
+    } catch (err) {
+      return sendApiError(res, err);
+    }
   }
 
   /* --- OAuth start --- */
