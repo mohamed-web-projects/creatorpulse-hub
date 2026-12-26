@@ -157,7 +157,7 @@ function sendChunks(init, videoSize) {
   function next() {
     if (index >= init.totalChunkCount) return Promise.resolve();
     const first = index * size;
-    const last = Math.min(first + size - 1, videoSize - 1);
+    const last = index === init.totalChunkCount - 1 ? videoSize - 1 : first + size - 1;
     const blob = Buffer.alloc(last - first + 1, 7);
     return fetch(base + '/api/tiktok/publish/upload', {
       method: 'POST',
@@ -255,6 +255,43 @@ async function main() {
     stubState.ranges[2][1] === bigSize - 1, stubState.ranges);
   const st3 = await post('/api/tiktok/publish/status', { publishId: big.json.publishId });
   check('status polls reach TikTok', st3.status === 200 && Boolean(st3.json.status), st3.json);
+
+  console.log('\nchunk plan invariants (TikTok: total_chunk_count === floor(video_size / chunk_size))');
+  const MIN = 5 * 1024 * 1024;
+  const MAX = 64 * 1024 * 1024;
+  const planSizes = [MIN + 1, 12 * 1024 * 1024, 25 * 1024 * 1024, Math.round(45.8 * 1024 * 1024), 50000123, 120 * 1024 * 1024];
+  for (const size of planSizes) {
+    const init = await post('/api/tiktok/publish', { title: 'plan', privacyLevel: 'SELF_ONLY', videoSize: size, durationSec: 20 });
+    const last = init.json ? size - (init.json.totalChunkCount - 1) * init.json.chunkSize : -1;
+    check(`plan for ${size} bytes: chunk in range, count = floor(size/chunk), last chunk in range`,
+      init.status === 200 &&
+      init.json.chunkSize >= MIN && init.json.chunkSize <= MAX &&
+      Math.floor(size / init.json.chunkSize) === init.json.totalChunkCount &&
+      last >= MIN && last <= MAX,
+      init.json);
+  }
+
+  console.log('\n45.8 MB file: the one that failed with "The total chunk count is invalid"');
+  stubState.ranges.length = 0;
+  stubState.statusCalls = 0;
+  const size458 = Math.round(45.8 * 1024 * 1024);
+  const init458 = await post('/api/tiktok/publish', {
+    title: 'regression 45.8 MB',
+    privacyLevel: 'SELF_ONLY',
+    videoSize: size458,
+    durationSec: 288,
+  });
+  check('45.8 MB plans 5 chunks of 9,604,956 bytes',
+    init458.status === 200 && init458.json.totalChunkCount === 5 && init458.json.chunkSize === 9604956, init458.json);
+  check('declared count equals floor(video_size / chunk_size)',
+    Math.floor(size458 / init458.json.chunkSize) === init458.json.totalChunkCount, init458.json);
+  await sendChunks(init458.json, size458);
+  const covered458 = stubState.ranges.reduce((n, [f, l]) => n + (l - f + 1), 0);
+  check('all 45.8 MB arrived contiguous and cover the file',
+    stubState.ranges.length === 5 && covered458 === size458 &&
+    stubState.ranges[0][0] === 0 && stubState.ranges[4][1] === size458 - 1, stubState.ranges);
+  const st458 = await post('/api/tiktok/publish/status', { publishId: init458.json.publishId });
+  check('status poll after the 45.8 MB upload reaches TikTok', st458.status === 200 && Boolean(st458.json.status), st458.json);
 
   console.log('\ntransport switch');
   const before = stubState.initCalls;

@@ -382,6 +382,7 @@ async function fetchUser(accessToken) {
 
 const MIN_CHUNK_BYTES = 5 * 1024 * 1024;
 const PREFERRED_CHUNK_BYTES = 10 * 1024 * 1024;
+const MAX_CHUNK_BYTES = 64 * 1024 * 1024; // TikTok's per-chunk ceiling
 const MAX_VIDEO_BYTES = 4 * 1024 * 1024 * 1024; // TikTok's file size ceiling
 const TICKET_TTL_MS = 55 * 60 * 1000; // upload_url is valid for 1 hour
 const PRIVACY_LEVELS = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
@@ -539,12 +540,32 @@ function planChunks(size) {
   let count = Math.ceil(size / PREFERRED_CHUNK_BYTES);
   if (size - (count - 1) * PREFERRED_CHUNK_BYTES < MIN_CHUNK_BYTES) count -= 1;
   count = Math.max(1, count);
-  return { chunkSize: Math.ceil(size / count), totalChunkCount: count };
+  // floor, never ceil: TikTok expects total_chunk_count === floor(video_size /
+  // chunk_size) and gives the last chunk the remainder (Transfer Media Files,
+  // the 50,000,123-byte example is 5 chunks of 10,000,000). With ceil the
+  // declared count comes out one higher than TikTok's and video/init fails with
+  // "The total chunk count is invalid" - the 45.8 MB bug.
+  let chunkSize = Math.floor(size / count);
+  while (chunkSize < MIN_CHUNK_BYTES && count > 1) {
+    count -= 1;
+    chunkSize = Math.floor(size / count);
+  }
+  while (chunkSize > MAX_CHUNK_BYTES) {
+    count += 1;
+    chunkSize = Math.floor(size / count);
+  }
+  if (count === 1) chunkSize = size;
+  return { chunkSize, totalChunkCount: count };
 }
 
-function chunkRange(index, chunkSize, total) {
+/**
+ * Byte range of one chunk. The final chunk carries the remainder, so it can be
+ * longer than chunkSize by up to totalChunkCount-1 bytes; capping it at
+ * first+chunkSize-1 would silently drop those bytes.
+ */
+function chunkRange(index, chunkSize, total, count) {
   const first = index * chunkSize;
-  const last = Math.min(first + chunkSize - 1, total - 1);
+  const last = index === count - 1 ? total - 1 : first + chunkSize - 1;
   return { first, last };
 }
 
@@ -819,9 +840,9 @@ async function handle(req, res) {
         throw new ApiError('chunk_index_invalid', 'رقم الجزء غير صحيح.', 400);
       }
 
-      const { first, last } = chunkRange(index, ticket.c, ticket.s);
+      const { first, last } = chunkRange(index, ticket.c, ticket.s, ticket.n);
       const expected = last - first + 1;
-      const buf = await readRawBody(req, ticket.c + 1024 * 1024);
+      const buf = await readRawBody(req, expected + 1024 * 1024);
       if (!buf) throw new ApiError('chunk_too_large', 'الجزء أكبر من المسموح.', 413);
       if (buf.length !== expected) {
         throw new ApiError('chunk_size_mismatch', `الجزء ${index + 1} ناقص (${buf.length}/${expected} بايت).`, 400);

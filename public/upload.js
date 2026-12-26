@@ -996,7 +996,9 @@
         if (index >= total) return resolve(init);
 
         var first = index * size;
-        var last = Math.min(first + size - 1, videoSize - 1);
+        // The last chunk carries the remainder and can be longer than a normal
+        // chunk; it always ends at the end of the file.
+        var last = index === total - 1 ? videoSize - 1 : first + size - 1;
         var blob = state.file.slice(first, last + 1);
 
         sendChunk(init, index, blob, first, last, videoSize, function (loadedInChunk) {
